@@ -1,71 +1,63 @@
 import express from "express";
 import cors from "cors";
+import OpenAI from "openai";
 
 const app = express();
 app.use(cors());
 app.use(express.json());
+
+const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 
 // Health check
 app.get("/health", (req, res) => {
   res.json({ ok: true });
 });
 
-// Text generation endpoint
+// -------- TEXT --------
 app.post("/generate/text", async (req, res) => {
   try {
-    const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
-
-    if (!OPENAI_API_KEY) {
+    if (!process.env.OPENAI_API_KEY) {
       return res.status(500).json({ error: "Missing OPENAI_API_KEY" });
     }
 
-    const { prompt } = req.body;
+    const { prompt } = req.body || {};
     if (!prompt) {
       return res.status(400).json({ error: "Prompt is required" });
     }
 
-    const response = await fetch(
-      "https://api.openai.com/v1/chat/completions",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${OPENAI_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "gpt-4.1-mini",
-          messages: [{ role: "user", content: prompt }],
-        }),
-      }
-    );
+    // Use Responses API (recommended) for text
+    const r = await openai.responses.create({
+      model: "gpt-4.1-mini",
+      input: prompt,
+    });
 
-    const data = await response.json();
-    if (!response.ok) {
-      return res.status(response.status).json(data);
-    }
-
-    const text = data.choices?.[0]?.message?.content ?? "";
+    // responses API returns output_text convenience
+    const text = r.output_text || "";
     res.json({ text });
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: "Server error" });
+    res.status(500).json({ error: err?.message || "Server error" });
   }
 });
-import OpenAI from "openai";
 
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+// -------- IMAGE --------
 
-// map UI aspect ratio -> OpenAI size
+// map UI aspect ratio -> size
 function mapAspectToSize(aspectRatio) {
   const a = (aspectRatio || "").toLowerCase();
 
+  // your UI strings: "16:9 (Landscape)", "4:5 (IG Feed)", etc.
   if (a.includes("16:9") || a.includes("landscape")) return "1536x1024";
   if (a.includes("4:5") || a.includes("9:16") || a.includes("portrait")) return "1024x1536";
-  return "1024x1024"; // default square
+  return "1024x1024";
 }
 
 app.post("/generate/image", async (req, res) => {
   try {
+    if (!process.env.OPENAI_API_KEY) {
+      return res.status(500).json({ error: "Missing OPENAI_API_KEY" });
+    }
+
     const {
       brand = "",
       offer = "",
@@ -82,28 +74,29 @@ Brand: ${brand}
 Offer: ${offer}
 Style: ${imageStyle}
 Tone: ${tone}
-No text on the image. No logos unless explicitly described.
+
+Rules:
+- No text on the image
+- No logos unless explicitly described
+- High quality, social-media ready
 `.trim();
 
     const img = await openai.images.generate({
-      model: "gpt-image-1.5",
+      model: "gpt-image-1",
       prompt,
-      size,        // allowed sizes include 1024x1024, 1024x1536, 1536x1024, auto :contentReference[oaicite:1]{index=1}
+      size,
       n: 1,
-      // output_format defaults to png for GPT image models :contentReference[oaicite:2]{index=2}
     });
 
-    // GPT image models return base64 in data[0].b64_json :contentReference[oaicite:3]{index=3}
     const b64 = img.data?.[0]?.b64_json;
     if (!b64) return res.status(500).json({ error: "No image returned" });
 
-    // return a data URI so Flutter can render it immediately
     res.json({ imageDataUrl: `data:image/png;base64,${b64}` });
   } catch (err) {
-    res.status(500).json({ error: err?.message || String(err) });
+    console.error(err);
+    res.status(500).json({ error: err?.message || "Server error" });
   }
 });
-
 
 // Start server
 const PORT = process.env.PORT || 3001;
